@@ -1,0 +1,93 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Capa 2 - API REST (Lambda Java y API Gateway)
+
+Parameters:
+  BaseStackName:
+    Type: String
+    Default: StackBaseBanco
+    Description: Nombre del primer Stack (Capa 1) para importar sus valores.
+
+Resources:
+  # 1. Rol de IAM para la Lambda
+  LambdaJavaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: [lambda.amazonaws.com]
+            Action: ['sts:AssumeRole']
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: DynamoDBReadPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ['dynamodb:GetItem', 'dynamodb:Query']
+                Resource:
+                  Fn::ImportValue: !Sub "${BaseStackName}-TablaArn"
+
+  # 2. Función Lambda
+  ConsultaSaldoLambdaJava:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: ConsultarSaldoJava
+      Handler: com.banco.api.Handler::handleRequest
+      Role: !GetAtt LambdaJavaRole.Arn
+      Runtime: java17
+      MemorySize: 512
+      Timeout: 20
+      Code:
+        S3Bucket:
+          Fn::ImportValue: !Sub "${BaseStackName}-BucketName"
+        S3Key: api-0.0.1-SNAPSHOT.jar
+
+  # 3. API Gateway
+  MiApiGateway:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: BancoAPI-Java
+
+  ApiResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      ParentId: !GetAtt MiApiGateway.RootResourceId
+      PathPart: consulta
+      RestApiId: !Ref MiApiGateway
+
+  ApiMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      AuthorizationType: NONE
+      HttpMethod: GET
+      ResourceId: !Ref ApiResource
+      RestApiId: !Ref MiApiGateway
+      Integration:
+        IntegrationHttpMethod: POST
+        Type: AWS_PROXY
+        Uri: !Sub
+          - arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LambdaArn}/invocations
+          - LambdaArn: !GetAtt ConsultaSaldoLambdaJava.Arn
+
+  ApiDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn: ApiMethod
+    Properties:
+      RestApiId: !Ref MiApiGateway
+      StageName: prod
+
+  LambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: 'lambda:InvokeFunction'
+      FunctionName: !Ref ConsultaSaldoLambdaJava
+      Principal: apigateway.amazonaws.com
+
+Outputs:
+  ApiUrl:
+    Description: URL final de la API
+    Value: !Sub "https://${MiApiGateway}.execute-api.${AWS::Region}.amazonaws.com/prod/consulta?id=1"
